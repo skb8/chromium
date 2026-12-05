@@ -69,3 +69,8 @@ uses Chromium's smaller dependency checkout, and reports available disk space.
 Download the APK from **Artifacts** on a successful run. Once the workflow is
 on the default branch, it is also available through **Run workflow** in the
 Actions tab.
+
+For a local shallow checkout, use `git clone --depth=32` so Chromium can
+find an upstream commit with a `Change-Id` and generate its build timestamp.
+If the checkout was created with `--depth=1`, run
+`git fetch --deepen=32 origin android-local-cdp` before `gclient runhooks`.
