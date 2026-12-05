@@ -1,0 +1,67 @@
+name: Build Android Chromium APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [android-local-cdp]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || vars.CHROMIUM_ANDROID_CI == 'true'
+    runs-on: [self-hosted, linux, x64, chromium-android]
+    timeout-minutes: 720
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@v4
+        with:
+          path: src
+          clean: false
+          persist-credentials: false
+
+      - name: Set up depot_tools and gclient
+        shell: bash
+        run: |
+          if [[ -d depot_tools/.git ]]; then
+            git -C depot_tools pull --ff-only
+          else
+            git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git
+          fi
+          echo "$GITHUB_WORKSPACE/depot_tools" >> "$GITHUB_PATH"
+          cat > .gclient <<EOF
+          solutions = [{
+              'name': 'src',
+              'url': '${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}',
+              'managed': False,
+              'custom_deps': {},
+          }]
+          target_os = ['linux', 'android']
+          EOF
+
+      - name: Sync Android dependencies
+        run: gclient sync --nohooks --no-history
+
+      - name: Install build dependencies and run hooks
+        working-directory: src
+        run: |
+          build/install-build-deps.sh --android --no-prompt
+          gclient runhooks
+
+      - name: Build arm64 APK
+        working-directory: src
+        run: |
+          gn gen out/Android --args='target_os="android" target_cpu="arm64" is_debug=false is_component_build=false symbol_level=0 use_remoteexec=false'
+          autoninja -C out/Android chrome_public_apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chromium-Android-arm64
+          path: src/out/Android/apks/ChromePublic.apk
+          if-no-files-found: error

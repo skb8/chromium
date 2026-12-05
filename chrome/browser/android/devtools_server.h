@@ -5,8 +5,11 @@
 #ifndef CHROME_BROWSER_ANDROID_DEVTOOLS_SERVER_H_
 #define CHROME_BROWSER_ANDROID_DEVTOOLS_SERVER_H_
 
-#include <memory>
+#include <optional>
 #include <string>
+
+#include "base/memory/weak_ptr.h"
+#include "components/prefs/pref_change_registrar.h"
 
 // This class controls Developer Tools remote debugging server.
 class DevToolsServer {
@@ -25,8 +28,22 @@ class DevToolsServer {
   void Stop();
 
  private:
+  struct LoopbackConfig {
+    int port;
+    std::string token;
+    bool operator==(const LoopbackConfig&) const = default;
+  };
+
+  void UpdateLoopbackServer();
+  void OnLoopbackSocketBound(bool success);
+  void OnLoopbackSocketFactoryDestroyed();
+
   std::string socket_name_;
   bool is_started_;
+  PrefChangeRegistrar loopback_pref_registrar_;
+  std::optional<LoopbackConfig> loopback_config_;
+  bool loopback_factory_alive_ = false;
+  base::WeakPtrFactory<DevToolsServer> weak_factory_{this};
 };
 
 #endif  // CHROME_BROWSER_ANDROID_DEVTOOLS_SERVER_H_

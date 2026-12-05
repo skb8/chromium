@@ -1665,6 +1665,13 @@ inline constexpr char kDevToolsLastOpenTimestamp[] =
 inline constexpr char kDevToolsRemoteDebuggingAllowed[] =
     "devtools.remote_debugging.allowed";
 
+#if BUILDFLAG(IS_ANDROID)
+inline constexpr char kDevToolsLoopbackEnabled[] = "devtools.loopback.enabled";
+inline constexpr char kDevToolsLoopbackPort[] = "devtools.loopback.port";
+// An empty token disables bearer authentication.
+inline constexpr char kDevToolsLoopbackToken[] = "devtools.loopback.token";
+#endif
+
 // A boolean specifying whether remote debugging server was enabled by the user
 // through chrome://inspect.
 // The preference does not reflect the actual state of the remote debugging

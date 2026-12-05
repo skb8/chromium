@@ -4,46 +4,35 @@
 
 #include "chrome/browser/android/devtools_server.h"
 
-#include <pwd.h>
-#include <cstring>
+#include <unistd.h>
+
+#include <memory>
 #include <utility>
 
+#include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
 #include "base/command_line.h"
-#include "base/compiler_specific.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
-#include "base/strings/utf_string_conversions.h"
-#include "chrome/browser/android/tab_android.h"
+#include "base/task/bind_post_task.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/ui/android/tab_model/tab_model.h"
-#include "chrome/browser/ui/android/tab_model/tab_model_list.h"
-#include "chrome/common/chrome_content_client.h"
-#include "components/version_info/version_info.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/android/devtools_auth.h"
-#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_socket_factory.h"
-#include "content/public/browser/favicon_status.h"
-#include "content/public/browser/navigation_entry.h"
-#include "content/public/browser/render_view_host.h"
-#include "content/public/browser/web_contents.h"
-#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/common/content_switches.h"
-#include "content/public/common/url_constants.h"
 #include "net/base/net_errors.h"
+#include "net/log/net_log_source.h"
+#include "net/socket/tcp_server_socket.h"
 #include "net/socket/unix_domain_server_socket_posix.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "chrome/android/chrome_jni_headers/DevToolsServer_jni.h"
 
-using base::android::JavaRef;
 using content::DevToolsAgentHost;
-using content::RenderViewHost;
-using content::WebContents;
 
 namespace {
 
@@ -61,6 +50,14 @@ const char kDevToolsChannelNameFormat[] = "%s_devtools_remote";
 const char kTetheringSocketName[] = "chrome_devtools_tethering_%d_%d";
 
 const int kBackLog = 4096;
+
+// Keep in sync with DevToolsServer.LoopbackStatus in Java.
+enum class LoopbackStatus { kOff, kStarting, kListening, kBindFailed };
+
+void ReportLoopbackStatus(LoopbackStatus status) {
+  Java_DevToolsServer_onLoopbackStatusChanged(
+      base::android::AttachCurrentThread(), static_cast<int>(status));
+}
 
 bool AuthorizeSocketAccessWithDebugPermission(
     const net::UnixDomainServerSocket::Credentials& credentials) {
@@ -121,6 +118,43 @@ class UnixDomainServerSocketFactory : public content::DevToolsSocketFactory {
   net::UnixDomainServerSocket::AuthCallback auth_callback_;
 };
 
+// Uses the same TCP listener as desktop remote debugging, fixed to IPv4
+// loopback so the port selected in Settings is always the one clients use.
+class LoopbackSocketFactory : public content::DevToolsSocketFactory {
+ public:
+  LoopbackSocketFactory(int port,
+                        base::OnceCallback<void(bool)> on_bound,
+                        base::OnceClosure on_destroyed)
+      : port_(port),
+        on_bound_(std::move(on_bound)),
+        on_destroyed_(std::move(on_destroyed)) {}
+
+  ~LoopbackSocketFactory() override {
+    if (on_bound_) {
+      std::move(on_bound_).Run(false);
+    }
+    std::move(on_destroyed_).Run();
+  }
+
+ private:
+  std::unique_ptr<net::ServerSocket> CreateForHttpServer() override {
+    auto socket =
+        std::make_unique<net::TCPServerSocket>(nullptr, net::NetLogSource());
+    const bool success = socket->ListenWithAddressAndPort("127.0.0.1", port_,
+                                                          kBackLog) == net::OK;
+    std::move(on_bound_).Run(success);
+    return success ? std::move(socket) : nullptr;
+  }
+
+  std::unique_ptr<net::ServerSocket> CreateForTethering(std::string*) override {
+    return nullptr;
+  }
+
+  const int port_;
+  base::OnceCallback<void(bool)> on_bound_;
+  base::OnceClosure on_destroyed_;
+};
+
 }  // namespace
 
 DevToolsServer::DevToolsServer(const std::string& socket_name_prefix)
@@ -134,10 +168,78 @@ DevToolsServer::DevToolsServer(const std::string& socket_name_prefix)
     socket_name_ = command_line.GetSwitchValueASCII(
         switches::kRemoteDebuggingSocketName);
   }
+
+  loopback_pref_registrar_.Init(g_browser_process->local_state());
+  loopback_pref_registrar_.AddMultiple(
+      {prefs::kDevToolsRemoteDebuggingAllowed, prefs::kDevToolsLoopbackEnabled,
+       prefs::kDevToolsLoopbackPort, prefs::kDevToolsLoopbackToken},
+      base::BindRepeating(&DevToolsServer::UpdateLoopbackServer,
+                          base::Unretained(this)));
+  UpdateLoopbackServer();
 }
 
 DevToolsServer::~DevToolsServer() {
+  if (loopback_config_) {
+    DevToolsAgentHost::StopLoopbackDebuggingServer();
+  }
   Stop();
+}
+
+void DevToolsServer::UpdateLoopbackServer() {
+  const PrefService* local_state = loopback_pref_registrar_.prefs();
+  std::optional<LoopbackConfig> desired;
+  const int port = local_state->GetInteger(prefs::kDevToolsLoopbackPort);
+  if (local_state->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed) &&
+      local_state->GetBoolean(prefs::kDevToolsLoopbackEnabled) &&
+      port >= 1024 && port <= 65535) {
+    desired = LoopbackConfig{
+        port, local_state->GetString(prefs::kDevToolsLoopbackToken)};
+  }
+  if (desired == loopback_config_) {
+    if (!desired) {
+      ReportLoopbackStatus(LoopbackStatus::kOff);
+    }
+    return;
+  }
+
+  ReportLoopbackStatus(desired ? LoopbackStatus::kStarting
+                               : LoopbackStatus::kOff);
+  if (loopback_config_) {
+    loopback_config_.reset();
+    DevToolsAgentHost::StopLoopbackDebuggingServer();
+  }
+  // The HTTP handler closes its socket asynchronously. Wait for the old
+  // factory's destruction before attempting to reuse the port.
+  if (loopback_factory_alive_ || !desired) {
+    return;
+  }
+
+  loopback_config_ = std::move(desired);
+  loopback_factory_alive_ = true;
+  DevToolsAgentHost::StartLoopbackDebuggingServer(
+      std::make_unique<LoopbackSocketFactory>(
+          loopback_config_->port,
+          base::BindPostTaskToCurrentDefault(
+              base::BindOnce(&DevToolsServer::OnLoopbackSocketBound,
+                             weak_factory_.GetWeakPtr())),
+          base::BindPostTaskToCurrentDefault(
+              base::BindOnce(&DevToolsServer::OnLoopbackSocketFactoryDestroyed,
+                             weak_factory_.GetWeakPtr()))),
+      loopback_config_->token);
+}
+
+void DevToolsServer::OnLoopbackSocketBound(bool success) {
+  if (loopback_config_) {
+    ReportLoopbackStatus(success ? LoopbackStatus::kListening
+                                 : LoopbackStatus::kBindFailed);
+  }
+}
+
+void DevToolsServer::OnLoopbackSocketFactoryDestroyed() {
+  loopback_factory_alive_ = false;
+  if (!loopback_config_) {
+    UpdateLoopbackServer();
+  }
 }
 
 void DevToolsServer::Start(bool allow_debug_permission) {

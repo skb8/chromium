@@ -15,6 +15,7 @@
 
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/files/file_util.h"
 #include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
@@ -50,6 +51,7 @@
 #include "content/public/common/content_constants.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/url_constants.h"
+#include "crypto/secure_util.h"
 #include "net/base/io_buffer.h"
 #include "net/base/net_errors.h"
 #include "net/base/url_util.h"
@@ -152,7 +154,8 @@ class ServerWrapper : net::HttpServer::Delegate {
   ServerWrapper(base::WeakPtr<DevToolsHttpHandler> handler,
                 std::unique_ptr<net::ServerSocket> socket,
                 const base::FilePath& debug_frontend_dir,
-                bool bundles_resources);
+                bool bundles_resources,
+                std::optional<std::string> loopback_auth_token);
 
   int GetLocalAddress(net::IPEndPoint* address);
 
@@ -171,6 +174,9 @@ class ServerWrapper : net::HttpServer::Delegate {
   ~ServerWrapper() override {}
 
  private:
+  bool CanServeRequest(int connection_id,
+                       const net::HttpServerRequestInfo& request);
+
   // net::HttpServer::Delegate implementation.
   void OnConnect(int connection_id) override {}
   void OnHttpRequest(int connection_id,
@@ -184,16 +190,19 @@ class ServerWrapper : net::HttpServer::Delegate {
   std::unique_ptr<net::HttpServer> server_;
   base::FilePath debug_frontend_dir_;
   bool bundles_resources_;
+  const std::optional<std::string> loopback_auth_token_;
 };
 
 ServerWrapper::ServerWrapper(base::WeakPtr<DevToolsHttpHandler> handler,
                              std::unique_ptr<net::ServerSocket> socket,
                              const base::FilePath& debug_frontend_dir,
-                             bool bundles_resources)
+                             bool bundles_resources,
+                             std::optional<std::string> loopback_auth_token)
     : handler_(handler),
       server_(new net::HttpServer(std::move(socket), this)),
       debug_frontend_dir_(debug_frontend_dir),
-      bundles_resources_(bundles_resources) {}
+      bundles_resources_(bundles_resources),
+      loopback_auth_token_(std::move(loopback_auth_token)) {}
 
 int ServerWrapper::GetLocalAddress(net::IPEndPoint* address) {
   return server_->GetLocalAddress(address);
@@ -282,7 +291,8 @@ void StartServerOnHandlerThread(
     const base::FilePath& output_directory,
     const base::FilePath& debug_frontend_dir,
     const std::string& browser_guid,
-    bool bundles_resources) {
+    bool bundles_resources,
+    std::optional<std::string> loopback_auth_token) {
   CHECK(thread->task_runner()->BelongsToCurrentThread(),
         base::NotFatalUntil::M159);
   std::unique_ptr<ServerWrapper> server_wrapper;
@@ -290,9 +300,9 @@ void StartServerOnHandlerThread(
       socket_factory->CreateForHttpServer();
   std::unique_ptr<net::IPEndPoint> ip_address(new net::IPEndPoint);
   if (server_socket) {
-    server_wrapper =
-        std::make_unique<ServerWrapper>(handler, std::move(server_socket),
-                                        debug_frontend_dir, bundles_resources);
+    server_wrapper = std::make_unique<ServerWrapper>(
+        handler, std::move(server_socket), debug_frontend_dir,
+        bundles_resources, std::move(loopback_auth_token));
     if (server_wrapper->GetLocalAddress(ip_address.get()) != net::OK)
       ip_address.reset();
   } else {
@@ -480,11 +490,51 @@ static std::string_view GetMimeType(std::string_view filename) {
   return "text/plain";
 }
 
-void ServerWrapper::OnHttpRequest(int connection_id,
-                                  const net::HttpServerRequestInfo& info) {
-  if (!RequestIsSafeToServe(info)) {
+bool ServerWrapper::CanServeRequest(int connection_id,
+                                    const net::HttpServerRequestInfo& request) {
+  if (!RequestIsSafeToServe(request)) {
     Send500(connection_id,
             "Host header is specified and is not an IP address or localhost.");
+    return false;
+  }
+  if (!loopback_auth_token_) {
+    return true;
+  }
+
+  // Reject browser-initiated requests even when authentication is disabled.
+  if (request.headers.contains("origin") ||
+      request.headers.contains("sec-fetch-site")) {
+    net::HttpServerResponseInfo response(net::HTTP_FORBIDDEN);
+    response.SetBody("", "text/plain");
+    SendResponse(connection_id, response);
+    return false;
+  }
+  if (loopback_auth_token_->empty()) {
+    return true;
+  }
+  const std::string authorization = request.GetHeaderValue("authorization");
+  constexpr std::string_view kBearer = "Bearer ";
+  if (base::StartsWith(authorization, kBearer,
+                       base::CompareCase::INSENSITIVE_ASCII)) {
+    std::string_view token =
+        std::string_view(authorization).substr(kBearer.size());
+    if (crypto::SecureMemEqual(base::as_byte_span(token),
+                               base::as_byte_span(*loopback_auth_token_))) {
+      return true;
+    }
+  }
+
+  net::HttpServerResponseInfo response(net::HTTP_UNAUTHORIZED);
+  response.AddHeader("WWW-Authenticate", "Bearer");
+  response.AddHeader("Cache-Control", "no-store");
+  response.SetBody("", "text/plain");
+  SendResponse(connection_id, response);
+  return false;
+}
+
+void ServerWrapper::OnHttpRequest(int connection_id,
+                                  const net::HttpServerRequestInfo& info) {
+  if (!CanServeRequest(connection_id, info)) {
     return;
   }
 
@@ -537,9 +587,7 @@ void ServerWrapper::OnHttpRequest(int connection_id,
 void ServerWrapper::OnWebSocketRequest(
     int connection_id,
     const net::HttpServerRequestInfo& request) {
-  if (!RequestIsSafeToServe(request)) {
-    Send500(connection_id,
-            "Host header is specified and is not an IP address or localhost.");
+  if (!CanServeRequest(connection_id, request)) {
     return;
   }
 
@@ -950,7 +998,8 @@ DevToolsHttpHandler::DevToolsHttpHandler(
     std::unique_ptr<DevToolsSocketFactory> socket_factory,
     const base::FilePath& output_directory,
     const base::FilePath& debug_frontend_dir,
-    DevToolsAgentHost::RemoteDebuggingServerMode mode)
+    DevToolsAgentHost::RemoteDebuggingServerMode mode,
+    std::optional<std::string> loopback_auth_token)
     : mode_(mode), delegate_(delegate) {
   browser_guid_ =
       delegate_->IsBrowserTargetDiscoverable()
@@ -969,7 +1018,8 @@ DevToolsHttpHandler::DevToolsHttpHandler(
         base::BindOnce(&StartServerOnHandlerThread, weak_factory_.GetWeakPtr(),
                        std::move(thread), std::move(socket_factory),
                        output_directory, debug_frontend_dir, browser_guid_,
-                       delegate_->HasBundledFrontendResources()));
+                       delegate_->HasBundledFrontendResources(),
+                       std::move(loopback_auth_token)));
   }
   std::string remote_allow_origins = base::ToLowerASCII(
       base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(

@@ -82,6 +82,11 @@ void SetDevToolsHttpHandler(std::unique_ptr<DevToolsHttpHandler> handler) {
   GetDevToolsHttpHandler() = std::move(handler);
 }
 
+std::unique_ptr<DevToolsHttpHandler>& GetLoopbackDevToolsHttpHandler() {
+  static base::NoDestructor<std::unique_ptr<DevToolsHttpHandler>> instance;
+  return *instance;
+}
+
 void SetDevToolsPipeHandler(std::unique_ptr<DevToolsPipeHandler> handler) {
   static base::NoDestructor<std::unique_ptr<DevToolsPipeHandler>> instance;
   *instance = std::move(handler);
@@ -238,6 +243,25 @@ void DevToolsAgentHost::StartRemoteDebuggingPipeHandler(
 // static
 void DevToolsAgentHost::StopRemoteDebuggingServer() {
   SetDevToolsHttpHandler(nullptr);
+}
+
+// static
+void DevToolsAgentHost::StartLoopbackDebuggingServer(
+    std::unique_ptr<DevToolsSocketFactory> server_socket_factory,
+    const std::string& auth_token) {
+  DevToolsManagerDelegate* delegate =
+      DevToolsManager::GetInstance()->delegate();
+  CHECK(delegate);
+  auto& handler = GetLoopbackDevToolsHttpHandler();
+  CHECK(!handler);
+  handler = std::make_unique<DevToolsHttpHandler>(
+      delegate, std::move(server_socket_factory), base::FilePath(),
+      base::FilePath(), RemoteDebuggingServerMode::kDefault, auth_token);
+}
+
+// static
+void DevToolsAgentHost::StopLoopbackDebuggingServer() {
+  GetLoopbackDevToolsHttpHandler().reset();
 }
 
 // static

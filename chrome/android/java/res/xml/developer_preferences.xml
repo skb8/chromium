@@ -12,6 +12,26 @@ found in the LICENSE file.
         android:fragment="org.chromium.chrome.browser.tracing.settings.TracingSettings"
         android:key="tracing"
         android:title="Tracing" />
+    <PreferenceCategory android:title="Local Chrome DevTools Protocol">
+        <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
+            android:key="local_cdp_enabled"
+            android:persistent="false"
+            android:title="Enable local CDP server" />
+        <EditTextPreference
+            android:dialogTitle="Local CDP port (1024–65535)"
+            android:key="local_cdp_port"
+            android:persistent="false"
+            android:title="Port" />
+        <org.chromium.components.browser_ui.settings.ChromeSwitchPreference
+            android:key="local_cdp_require_token"
+            android:persistent="false"
+            android:summary="Require an Authorization bearer token from local clients."
+            android:title="Require token" />
+        <org.chromium.components.browser_ui.settings.ChromeBasePreference
+            android:key="local_cdp_copy_token"
+            android:persistent="false"
+            android:title="Copy CDP token" />
+    </PreferenceCategory>
     <org.chromium.components.browser_ui.settings.TextMessagePreference
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

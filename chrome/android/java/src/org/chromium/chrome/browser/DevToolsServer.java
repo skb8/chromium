@@ -4,7 +4,6 @@
 
 package org.chromium.chrome.browser;
 
-
 import android.content.pm.PackageManager;
 
 import androidx.annotation.IntDef;
@@ -16,6 +15,9 @@ import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.components.prefs.PrefChangeRegistrar;
@@ -28,6 +30,8 @@ import java.lang.annotation.RetentionPolicy;
 @NullMarked
 public class DevToolsServer {
     private static final String DEBUG_PERMISSION_SUFFIX = ".permission.DEBUG";
+    private static final SettableNonNullObservableSupplier<Integer> sLoopbackStatus =
+            ObservableSuppliers.createNonNull(LoopbackStatus.OFF);
 
     private final PrefService mPrefService;
     private final PrefChangeRegistrar mPrefChangeRegistrar;
@@ -44,6 +48,25 @@ public class DevToolsServer {
         // In addition to default authorization allows access to an app with android permission
         // named chromeAppPackageName + DEBUG_PERMISSION_SUFFIX.
         int ALLOW_DEBUG_PERMISSION = 1;
+    }
+
+    // Keep in sync with LoopbackStatus in devtools_server.cc.
+    public static final class LoopbackStatus {
+        public static final int OFF = 0;
+        public static final int STARTING = 1;
+        public static final int LISTENING = 2;
+        public static final int BIND_FAILED = 3;
+
+        private LoopbackStatus() {}
+    }
+
+    public static NonNullObservableSupplier<Integer> getLoopbackStatus() {
+        return sLoopbackStatus;
+    }
+
+    @CalledByNative
+    private static void onLoopbackStatusChanged(int status) {
+        sLoopbackStatus.set(status);
     }
 
     public DevToolsServer(String socketNamePrefix, PrefService prefService) {

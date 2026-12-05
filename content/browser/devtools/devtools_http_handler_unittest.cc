@@ -6,7 +6,11 @@
 
 #include <stdint.h>
 
+#include <map>
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "base/command_line.h"
@@ -507,16 +511,22 @@ class DevToolsHttpHandlerWithServerTest : public DevToolsHttpHandlerTest {
  public:
   DevToolsHttpHandlerWithServerTest() = default;
 
-  int StartServer(
-      DevToolsAgentHost::RemoteDebuggingServerMode mode =
-          DevToolsAgentHost::RemoteDebuggingServerMode::kDefault) {
+  int StartServer(DevToolsAgentHost::RemoteDebuggingServerMode mode =
+                      DevToolsAgentHost::RemoteDebuggingServerMode::kDefault,
+                  std::optional<std::string> loopback_token = std::nullopt) {
     std::unique_ptr<TCPServerSocketFactory> factory =
         std::make_unique<TCPServerSocketFactory>(run_loop_.QuitClosure(),
                                                  run_loop_2_.QuitClosure());
     TCPServerSocketFactory* factory_raw = factory.get();
 
-    DevToolsAgentHost::StartRemoteDebuggingServer(
-        std::move(factory), base::FilePath(), base::FilePath(), mode);
+    loopback_ = loopback_token.has_value();
+    if (loopback_) {
+      DevToolsAgentHost::StartLoopbackDebuggingServer(std::move(factory),
+                                                      *loopback_token);
+    } else {
+      DevToolsAgentHost::StartRemoteDebuggingServer(
+          std::move(factory), base::FilePath(), base::FilePath(), mode);
+    }
     // Our dummy socket factory will post a quit message once the server will
     // become ready.
     run_loop_.Run();
@@ -524,7 +534,11 @@ class DevToolsHttpHandlerWithServerTest : public DevToolsHttpHandlerTest {
   }
 
   void StopServer() {
-    DevToolsAgentHost::StopRemoteDebuggingServer();
+    if (loopback_) {
+      DevToolsAgentHost::StopLoopbackDebuggingServer();
+    } else {
+      DevToolsAgentHost::StopRemoteDebuggingServer();
+    }
     run_loop_2_.Run();
   }
 
@@ -550,6 +564,7 @@ class DevToolsHttpHandlerWithServerTest : public DevToolsHttpHandlerTest {
       net::CreateTestURLRequestContextBuilder()->Build();
   base::RunLoop run_loop_;
   base::RunLoop run_loop_2_;
+  bool loopback_ = false;
 };
 
 TEST_F(DevToolsHttpHandlerWithServerTest, JsonVersionIncludesFilePathStyle) {
@@ -587,12 +602,16 @@ class DevToolsWebSocketHandlerTest : public DevToolsHttpHandlerWithServerTest {
  public:
   DevToolsWebSocketHandlerTest() = default;
 
-  std::string GetWebSocketDebuggingURL(int port) {
+  std::string GetWebSocketDebuggingURL(int port, std::string_view bearer = "") {
     GURL url(base::StringPrintf("http://127.0.0.1:%d/json/version", port));
     net::TestDelegate delegate;
     auto request = request_context_->CreateRequest(
         url, net::DEFAULT_PRIORITY, &delegate, TRAFFIC_ANNOTATION_FOR_TESTS,
         net::handles::kInvalidNetworkHandle);
+    if (!bearer.empty()) {
+      request->SetExtraRequestHeaderByName("Authorization", std::string(bearer),
+                                           true);
+    }
     request->Start();
     delegate.RunUntilComplete();
     EXPECT_GE(delegate.request_status(), 0);
@@ -605,6 +624,47 @@ class DevToolsWebSocketHandlerTest : public DevToolsHttpHandlerWithServerTest {
     return "http://" + debugging_url.substr(prefix.length());
   }
 };
+
+TEST_F(DevToolsWebSocketHandlerTest, LoopbackRequiresTokenForHttpAndWebSocket) {
+  const int port = StartServer(
+      DevToolsAgentHost::RemoteDebuggingServerMode::kDefault, "test-token");
+  const std::string version =
+      base::StringPrintf("http://127.0.0.1:%d/json/version", port);
+  EXPECT_EQ(401, RunRequestUntilCompletion(version)->GetResponseCode());
+  EXPECT_EQ(401, RunRequestUntilCompletion(
+                     version, {{"authorization", "Bearer incorrect"}})
+                     ->GetResponseCode());
+
+  const std::string websocket =
+      GetWebSocketDebuggingURL(port, "Bearer test-token");
+  std::map<std::string, std::string> upgrade_headers = {
+      {"connection", "upgrade"}, {"upgrade", "websocket"}};
+  EXPECT_EQ(
+      401,
+      RunRequestUntilCompletion(websocket, upgrade_headers)->GetResponseCode());
+  upgrade_headers["authorization"] = "Bearer test-token";
+  // The token is accepted. The missing WebSocket key causes a handshake error.
+  EXPECT_EQ(
+      500,
+      RunRequestUntilCompletion(websocket, upgrade_headers)->GetResponseCode());
+  StopServer();
+}
+
+TEST_F(DevToolsWebSocketHandlerTest,
+       LoopbackRejectsBrowserRequestsWithoutToken) {
+  const int port =
+      StartServer(DevToolsAgentHost::RemoteDebuggingServerMode::kDefault, "");
+  const std::string origin = base::StringPrintf("http://127.0.0.1:%d", port);
+  EXPECT_EQ(403, RunRequestUntilCompletion(origin + "/json/version",
+                                           {{"sec-fetch-site", "cross-site"}})
+                     ->GetResponseCode());
+  EXPECT_EQ(403, RunRequestUntilCompletion(GetWebSocketDebuggingURL(port),
+                                           {{"connection", "upgrade"},
+                                            {"upgrade", "websocket"},
+                                            {"origin", origin}})
+                     ->GetResponseCode());
+  StopServer();
+}
 
 TEST_F(DevToolsWebSocketHandlerTest,
        TestRejectsWebSocketConnectionsWithOrigin) {

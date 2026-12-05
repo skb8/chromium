@@ -152,6 +152,14 @@ class CONTENT_EXPORT DevToolsAgentHost
   // Returns empty string if server is not started.
   static std::string GetRemoteDebuggingServerAddress();
 
+  // Starts an independent DevTools endpoint for native loopback clients.
+  // The socket factory must bind to loopback. A non-empty token is required
+  // as an Authorization bearer credential on HTTP and WebSocket requests.
+  static void StartLoopbackDebuggingServer(
+      std::unique_ptr<DevToolsSocketFactory> server_socket_factory,
+      const std::string& auth_token);
+  static void StopLoopbackDebuggingServer();
+
   // Starts remote debugging for browser target for the given fd=3
   // for reading and fd=4 for writing remote debugging messages.
   static void StartRemoteDebuggingPipeHandler(base::OnceClosure on_disconnect);

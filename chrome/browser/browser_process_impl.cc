@@ -1394,6 +1394,11 @@ void BrowserProcessImpl::RegisterPrefs(PrefRegistrySimple* registry) {
                                 GoogleUpdateSettings::GetCollectStatsConsent());
   registry->RegisterBooleanPref(prefs::kDevToolsRemoteDebuggingAllowed, true);
   registry->RegisterBooleanPref(prefs::kDevToolsRemoteDebuggingEnabled, false);
+#if BUILDFLAG(IS_ANDROID)
+  registry->RegisterBooleanPref(prefs::kDevToolsLoopbackEnabled, false);
+  registry->RegisterIntegerPref(prefs::kDevToolsLoopbackPort, 9222);
+  registry->RegisterStringPref(prefs::kDevToolsLoopbackToken, std::string());
+#endif
 
 #if BUILDFLAG(IS_LINUX) && BUILDFLAG(USE_DBUS)
   os_crypt_async::SecretPortalKeyProvider::RegisterLocalPrefs(registry);

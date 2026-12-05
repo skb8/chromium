@@ -56,7 +56,8 @@ class DevToolsHttpHandler {
       const base::FilePath& active_port_output_directory,
       const base::FilePath& debug_frontend_dir,
       DevToolsAgentHost::RemoteDebuggingServerMode mode =
-          DevToolsAgentHost::RemoteDebuggingServerMode::kDefault);
+          DevToolsAgentHost::RemoteDebuggingServerMode::kDefault,
+      std::optional<std::string> loopback_auth_token = std::nullopt);
 
   DevToolsHttpHandler(const DevToolsHttpHandler&) = delete;
   DevToolsHttpHandler& operator=(const DevToolsHttpHandler&) = delete;
