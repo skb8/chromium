@@ -63,9 +63,9 @@ The **Build Android Chromium APK** workflow builds the `arm64` Chromium APK and
 uploads `ChromePublic.apk` as the `Chromium-Android-arm64` artifact. It uses
 the [Chromium Android build instructions](android_build_instructions.md).
 
-Register a dedicated x86-64 Ubuntu GitHub Actions runner with label
-`chromium-android`, at least 100 GB of free space for a fresh checkout, and
-noninteractive sudo for `build/install-build-deps.sh`. Enable Actions for the
-fork. Set the repository Actions variable `CHROMIUM_ANDROID_CI` to `true` to
-build on pushes to `android-local-cdp`. Once the workflow is on the default
-branch, it is also available through **Run workflow** in the Actions tab.
+Pushes to `android-local-cdp` trigger this workflow on a GitHub-hosted
+`ubuntu-24.04` runner. The workflow clears unused tools from the runner image,
+uses Chromium's smaller dependency checkout, and reports available disk space.
+Download the APK from **Artifacts** on a successful run. Once the workflow is
+on the default branch, it is also available through **Run workflow** in the
+Actions tab.

@@ -14,25 +14,32 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || vars.CHROMIUM_ANDROID_CI == 'true'
-    runs-on: [self-hosted, linux, x64, chromium-android]
-    timeout-minutes: 720
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Free disk space on the hosted runner
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          # Chromium downloads its own Android SDK, NDK, and other toolchains.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
+            /usr/local/.ghcup /opt/ghc /usr/local/share/powershell \
+            "$RUNNER_TOOL_CACHE/CodeQL"
+          docker image prune --all --force
+          df -h "$GITHUB_WORKSPACE"
+
       - name: Check out the fork
         uses: actions/checkout@v4
         with:
           path: src
-          clean: false
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Set up depot_tools and gclient
-        shell: bash
         run: |
-          if [[ -d depot_tools/.git ]]; then
-            git -C depot_tools pull --ff-only
-          else
-            git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git
-          fi
+          git clone --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
           echo "$GITHUB_WORKSPACE/depot_tools" >> "$GITHUB_PATH"
           cat > .gclient <<EOF
           solutions = [{
@@ -40,18 +47,22 @@ jobs:
               'url': '${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}',
               'managed': False,
               'custom_deps': {},
+              'custom_vars': {'checkout_configuration': 'small'},
           }]
           target_os = ['linux', 'android']
           EOF
 
       - name: Sync Android dependencies
-        run: gclient sync --nohooks --no-history
+        run: |
+          gclient sync --nohooks --no-history
+          df -h "$GITHUB_WORKSPACE"
 
       - name: Install build dependencies and run hooks
         working-directory: src
         run: |
           build/install-build-deps.sh --android --no-prompt
           gclient runhooks
+          df -h "$GITHUB_WORKSPACE"
 
       - name: Build arm64 APK
         working-directory: src
@@ -65,3 +76,8 @@ jobs:
           name: Chromium-Android-arm64
           path: src/out/Android/apks/ChromePublic.apk
           if-no-files-found: error
+          compression-level: 0
+
+      - name: Report remaining disk space
+        if: always()
+        run: df -h "$GITHUB_WORKSPACE"
